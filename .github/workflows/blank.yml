@@ -1,27 +1,40 @@
 name: PC criado pelo @alves7.pcm
+
 on:
   workflow_dispatch:
+
 jobs:
   deploy-rdp:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
-    - uses: actions/checkout@v4
-    - name: Enable RDP
-      run: |
-        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -Value 0
-        Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-        $Password = ConvertTo-SecureString "P@ssw0rd!" -AsPlainText -Force
-        Set-LocalUser -Name "runneradmin" -Password $Password
-        Add-LocalGroupMember -Group "Remote Desktop Users" -Member "runneradmin"
-    - name: Install Tailscale
-      run: |
-        $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-        Invoke-WebRequest -Uri $tsUrl -OutFile "$env:TEMP\ts.msi"
-        Start-Process msiexec.exe -ArgumentList "/i `"$env:TEMP\ts.msi`" /quiet /norestart" -Wait
-        & "C:\Program Files\Tailscale\tailscale.exe" up --authkey ${{ secrets.TAILSCALE_AUTH_KEY }} --hostname "enigmano-${{ github.run_id }}"
-        $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
-        Write-Host "Tailscale IP: $tsIP"
-    - name: Keep Alive
-      run: |
-        while ($true) { Start-Sleep -Seconds 60 }
+      - name: Enable RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          $Password = ConvertTo-SecureString "P@ssw0rd!" -AsPlainText -Force
+          Set-LocalUser -Name "runneradmin" -Password $Password
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "runneradmin"
+
+      - name: Install Tailscale
+        env:
+          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_KEY)) {
+            Write-Error "ERRO: Voce esqueceu de adicionar a Secret TAILSCALE_AUTH_KEY nessa conta nova do GitHub!"
+            exit 1
+          }
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          curl.exe -sSL $tsUrl -o "$env:TEMP\ts.msi"
+          Start-Process msiexec.exe -ArgumentList "/i `"$env:TEMP\ts.msi`" /qn /norestart" -Wait
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TAILSCALE_AUTH_KEY" --hostname="enigmano-$env:GITHUB_RUN_ID" --unattended
+          $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          Write-Host "========================================"
+          Write-Host "Tailscale IP: $tsIP"
+          Write-Host "Usuario: runneradmin"
+          Write-Host "Senha: P@ssw0rd!"
+          Write-Host "========================================"
+
+      - name: Keep Alive
+        run: |
+          while ($true) { Start-Sleep -Seconds 60 }
