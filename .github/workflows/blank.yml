@@ -1,35 +1,118 @@
-name: PC criado pelo @alves7.pcm
+
+name: RDP
 
 on:
   workflow_dispatch:
 
 jobs:
-  deploy-rdp:
+  secure-rdp:
     runs-on: windows-latest
-    timeout-minutes: 360
+    timeout-minutes: 3600
+
     steps:
-      - name: Fast Setup RDP & Tailscale
-        env:
-          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+      - name: Configure RDP
+        shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_KEY)) {
-            Write-Error "ERRO: Secret TAILSCALE_AUTH_KEY nao configurada!"
-            exit 1
-          }
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          # Enable Remote Desktop
+          Set-ItemProperty `
+            -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name 'fDenyTSConnections' -Value 0
+
+          # Keep Network Level Authentication enabled
+          Set-ItemProperty `
+            -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+            -Name 'UserAuthentication' -Value 1
+
+          # Allow RDP only through the private network
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          $Password = ConvertTo-SecureString "P@ssw0rd!" -AsPlainText -Force
-          Set-LocalUser -Name "runneradmin" -Password $Password
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "runneradmin"
 
-          curl.exe -sSL "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi" -o "$env:TEMP\ts.msi"
-          Start-Process msiexec.exe -ArgumentList "/i `"$env:TEMP\ts.msi`" /qn /norestart" -Wait
-          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TAILSCALE_AUTH_KEY" --hostname="enigmano-$env:GITHUB_RUN_ID" --unattended
-          
-          $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
-          Write-Host "Tailscale IP: $tsIP"
-          Write-Host "::notice title=TAILSCALE_IP::$tsIP"
-
-      - name: Keep Alive
+      - name: Create RDP User
+        shell: pwsh
         run: |
-          while ($true) { Start-Sleep -Seconds 60 }
+          $password = ConvertTo-SecureString `
+            "${{ secrets.RDP_PASSWORD }}" `
+            -AsPlainText -Force
+
+          $user = Get-LocalUser -Name "Skyro" `
+            -ErrorAction SilentlyContinue
+
+          if ($user) {
+            Set-LocalUser -Name "Skyro" -Password $password
+          } else {
+            New-LocalUser `
+              -Name "Skyro" `
+              -Password $password `
+              -AccountNeverExpires
+          }
+
+          Add-LocalGroupMember `
+            -Group "Remote Desktop Users" `
+            -Member "Skyro" `
+            -ErrorAction SilentlyContinue
+
+      - name: Install Tailscale
+        shell: pwsh
+        run: |
+          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installer = "$env:TEMP\tailscale.msi"
+
+          Invoke-WebRequest -Uri $url -OutFile $installer
+
+          Start-Process msiexec.exe `
+            -ArgumentList "/i `"$installer`" /quiet /norestart" `
+            -Wait
+
+          Remove-Item $installer -Force
+
+      - name: Connect Tailscale
+        shell: pwsh
+        env:
+          TS_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          $exe = "$env:ProgramFiles\Tailscale\tailscale.exe"
+
+          & $exe up --authkey="$env:TS_AUTH_KEY" `
+            --hostname="gh-runner-$env:GITHUB_RUN_ID"
+
+          $tsIP = $null
+
+          for ($i = 0; $i -lt 30; $i++) {
+            $tsIP = (& $exe ip -4 | Select-Object -First 1).Trim()
+
+            if ($tsIP) {
+              break
+            }
+
+            Start-Sleep -Seconds 2
+          }
+
+          if (-not $tsIP) {
+            throw "Tailscale IP not assigned."
+          }
+
+          "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+
+      - name: Verify Connection
+        shell: pwsh
+        run: |
+          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
+
+          $result = Test-NetConnection `
+            -ComputerName $env:TAILSCALE_IP `
+            -Port 3389
+
+          if (-not $result.TcpTestSucceeded) {
+            Write-Warning "RDP port is not reachable."
+          }
+
+      - name: Maintain Connection
+        shell: pwsh
+        run: |
+          Write-Host "RDP Address: $env:TAILSCALE_IP"
+          Write-Host "Username: Skyro"
+          Write-Host "Connection must remain private through Tailscale."
+
+          while ($true) {
+            Write-Host "[$(Get-Date)] RDP Active"
+            Start-Sleep -Seconds 300
+          }
